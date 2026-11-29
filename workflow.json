@@ -1,0 +1,378 @@
+{
+  "name": "n8n-hubspot-paid-ad-cpl-cac-payback-reconciler",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "id": "node_daily_schedule_trigger",
+      "name": "Daily Reconciliation Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1280,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "let env = {};\ntry {\n  env = $env || {};\n} catch (_e) {\n  throw new Error('Environment variable access is blocked in Code nodes (N8N_BLOCK_ENV_ACCESS_IN_NODE). Enable $env access or pass config via environment variables.');\n}\n\nconst parseBool = (val, fallback) => {\n  if (val === undefined || val === null || String(val).trim() === '') return fallback;\n  if (typeof val === 'boolean') return val;\n  const s = String(val).trim().toLowerCase();\n  if (['true', '1', 'yes', 'y'].includes(s)) return true;\n  if (['false', '0', 'no', 'n'].includes(s)) return false;\n  return fallback;\n};\n\nconst parseNum = (val, fallback, minVal, maxVal) => {\n  if (val === undefined || val === null || String(val).trim() === '') return fallback;\n  const n = Number(val);\n  if (!Number.isFinite(n)) return fallback;\n  return Math.min(maxVal, Math.max(minVal, n));\n};\n\nconst isPlaceholder = (v) => !v || String(v).trim() === '' || String(v).trim().startsWith('YOUR_');\n\nconst now = new Date();\nconst yesterday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 1));\nconst reportDate = yesterday.toISOString().slice(0, 10);\nconst lookbackDays = parseNum(env.REPORT_LOOKBACK_DAYS, 30, 1, 365);\nconst startDt = new Date(Date.UTC(yesterday.getUTCFullYear(), yesterday.getUTCMonth(), yesterday.getUTCDate() - (lookbackDays - 1)));\nconst startDate = startDt.toISOString().slice(0, 10);\n\nconst hubspotToken = String(env.HUBSPOT_ACCESS_TOKEN || '').trim();\nif (isPlaceholder(hubspotToken)) {\n  throw new Error('Missing required HUBSPOT_ACCESS_TOKEN environment variable.');\n}\n\nconst linkedinToken = String(env.LINKEDIN_ACCESS_TOKEN || '').trim();\nconst linkedinAccountId = String(env.LINKEDIN_AD_ACCOUNT_ID || '').replace(/[^\\d]/g, '');\nconst linkedinEnabled = !isPlaceholder(linkedinToken) && Boolean(linkedinAccountId);\n\nconst gadsDevToken = String(env.GOOGLE_ADS_DEVELOPER_TOKEN || '').trim();\nconst gadsAccessToken = String(env.GOOGLE_ADS_ACCESS_TOKEN || '').trim();\nconst gadsCustomerId = String(env.GOOGLE_ADS_CUSTOMER_ID || '').replace(/[^\\d]/g, '');\nconst googleAdsEnabled = !isPlaceholder(gadsDevToken) && !isPlaceholder(gadsAccessToken) && Boolean(gadsCustomerId);\n\nif (!linkedinEnabled && !googleAdsEnabled) {\n  throw new Error('At least one ad platform must be configured (LinkedIn Ads or Google Ads). Check .env.example.');\n}\n\nconst sandboxMode = parseBool(env.SANDBOX_MODE, true);\nconst slackEnabled = parseBool(env.SLACK_ENABLED, false);\nconst alertOnlyExceptions = parseBool(env.ALERT_ONLY_EXCEPTIONS, true);\nconst slackWebhookUrl = String(env.SLACK_WEBHOOK_URL || '').trim();\n\nif (!sandboxMode && slackEnabled && isPlaceholder(slackWebhookUrl)) {\n  throw new Error('SLACK_ENABLED is true and SANDBOX_MODE is false, but SLACK_WEBHOOK_URL is missing.');\n}\n\nconst liVersion = /^\\d{6}$/.test(String(env.LINKEDIN_API_VERSION || '').trim()) ? String(env.LINKEDIN_API_VERSION).trim() : '202605';\nconst gadsVersion = /^v\\d+$/.test(String(env.GOOGLE_ADS_API_VERSION || '').trim()) ? String(env.GOOGLE_ADS_API_VERSION).trim() : 'v26';\n\nconst runId = `recon_${new Date().toISOString().replace(/[:.]/g, '-')}`;\n\nreturn [\n  {\n    json: {\n      run_id: runId,\n      generated_at: new Date().toISOString(),\n      sandbox_mode: sandboxMode,\n      mode_label: sandboxMode ? 'SANDBOX_MODE' : 'LIVE_REPORT_MODE',\n      report_date: reportDate,\n      start_date: startDate,\n      end_date: reportDate,\n      window_start_ms: Date.parse(`${startDate}T00:00:00.000Z`),\n      window_end_ms: Date.parse(`${reportDate}T23:59:59.999Z`),\n      lookback_days: lookbackDays,\n      target_payback_months: parseNum(env.TARGET_PAYBACK_MONTHS, 12, 1, 120),\n      gross_margin_ratio: parseNum(env.GROSS_MARGIN_PCT, 80, 1, 100) / 100,\n      minimum_customers_for_flag: parseNum(env.MINIMUM_CUSTOMERS_FOR_FLAG, 1, 1, 100000),\n      report_currency: String(env.REPORT_CURRENCY || 'USD').trim().toUpperCase(),\n      deal_utm_campaign_prop: String(env.HUBSPOT_DEAL_UTM_CAMPAIGN_PROPERTY || 'utm_campaign').trim(),\n      deal_utm_source_prop: String(env.HUBSPOT_DEAL_UTM_SOURCE_PROPERTY || 'utm_source').trim(),\n      deal_arr_prop: String(env.HUBSPOT_DEAL_ARR_PROPERTY || 'amount').trim(),\n      hubspot_page_limit: parseNum(env.HUBSPOT_PAGE_LIMIT, 100, 1, 100),\n      hubspot_max_pages: parseNum(env.HUBSPOT_MAX_PAGES, 25, 1, 200),\n      retry_max_attempts: parseNum(env.RETRY_MAX_ATTEMPTS, 3, 1, 8),\n      retry_base_delay_ms: parseNum(env.RETRY_BASE_DELAY_MS, 1500, 250, 15000),\n      slack_enabled: slackEnabled,\n      alert_only_exceptions: alertOnlyExceptions,\n      should_post_slack: !sandboxMode && slackEnabled && !isPlaceholder(slackWebhookUrl),\n      linkedin_enabled: linkedinEnabled,\n      linkedin_account_id: linkedinAccountId,\n      linkedin_api_version: liVersion,\n      google_ads_enabled: googleAdsEnabled,\n      google_ads_customer_id: gadsCustomerId,\n      google_ads_login_customer_id: String(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID || '').replace(/[^\\d]/g, ''),\n      google_ads_api_version: gadsVersion\n    }\n  }\n];\n"
+      },
+      "id": "node_load_config",
+      "name": "Load & Validate Reconciliation Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1020,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 1. Trigger & Config Guardrails\nRuns daily at 07:00 UTC over a rolling lookback window ending yesterday. Validates required environment secrets, normalizes numeric/boolean parameters, pins API versions, and defaults `SANDBOX_MODE=true` to suppress external Slack alerts until explicitly enabled.",
+        "height": 210,
+        "width": 360,
+        "color": 4
+      },
+      "id": "sticky_stage_1_config",
+      "name": "Sticky: Stage 1 - Config & Guardrails",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1120,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $input.first().json;\nconst env = $env || {};\nconst httpRequest = this.helpers && typeof this.helpers.httpRequest === 'function' ? this.helpers.httpRequest.bind(this.helpers) : null;\nconst sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n\nfunction parseJsonSafe(raw) {\n  if (!raw) return {};\n  if (typeof raw === 'object') return raw;\n  try { return JSON.parse(String(raw)); } catch (_e) { return {}; }\n}\n\nasync function requestWithRetry(opts, maxAttempts, baseDelayMs) {\n  let lastErr;\n  for (let attempt = 1; attempt <= maxAttempts; attempt++) {\n    try {\n      if (httpRequest) {\n        return parseJsonSafe(await httpRequest({ ...opts, json: true }));\n      }\n      if (typeof fetch === 'function') {\n        const url = new URL(opts.url);\n        if (opts.qs && typeof opts.qs === 'object') {\n          for (const [k, v] of Object.entries(opts.qs)) {\n            if (v !== undefined && v !== null) url.searchParams.set(k, String(v));\n          }\n        }\n        const res = await fetch(url.toString(), {\n          method: opts.method || 'GET',\n          headers: opts.headers || {},\n          body: opts.body ? JSON.stringify(opts.body) : undefined\n        });\n        if (!res.ok) {\n          const err = new Error(`HTTP ${res.status} from ${url.origin}${url.pathname}`);\n          err.statusCode = res.status;\n          throw err;\n        }\n        return parseJsonSafe(await res.text());\n      }\n      throw new Error('No HTTP client available in Code node execution context.');\n    } catch (err) {\n      lastErr = err;\n      const status = Number(err?.statusCode || err?.httpCode || err?.response?.status || err?.response?.statusCode || 0);\n      if ((status === 429 || status >= 500 || status === 0) && attempt < maxAttempts) {\n        await sleep(baseDelayMs * Math.pow(2, attempt - 1));\n        continue;\n      }\n      throw err;\n    }\n  }\n  throw lastErr || new Error('LinkedIn request failed');\n}\n\nif (!cfg.linkedin_enabled) {\n  return [{ json: { source: 'linkedin', ok: true, skipped: true, reason: 'LINKEDIN_DISABLED', campaigns: [], errors: [] } }];\n}\n\nconst headers = {\n  Authorization: `Bearer ${String(env.LINKEDIN_ACCESS_TOKEN || '').trim()}`,\n  'LinkedIn-Version': cfg.linkedin_api_version,\n  'X-Restli-Protocol-Version': '2.0.0',\n  Accept: 'application/json'\n};\nconst accountUrn = `urn:li:sponsoredAccount:${cfg.linkedin_account_id}`;\nconst campaignNamesByUrn = new Map();\nconst errors = [];\n\n// Step A: Lookup campaign metadata (name & status) so URNs map cleanly to human campaign names/UTMs\ntry {\n  let start = 0;\n  const count = 100;\n  let pages = 0;\n  while (pages < 20) {\n    const campResp = await requestWithRetry({\n      method: 'GET',\n      url: `https://api.linkedin.com/rest/adAccounts/${cfg.linkedin_account_id}/adCampaigns`,\n      headers,\n      qs: { q: 'search', start, count }\n    }, cfg.retry_max_attempts, cfg.retry_base_delay_ms);\n    const elems = Array.isArray(campResp?.elements) ? campResp.elements : [];\n    for (const c of elems) {\n      const urn = String(c?.urn || (c?.id ? `urn:li:sponsoredCampaign:${c.id}` : '')).trim();\n      const name = String(c?.name || '').trim();\n      if (urn && name) campaignNamesByUrn.set(urn, name);\n    }\n    pages += 1;\n    if (elems.length < count) break;\n    start += count;\n    await sleep(220);\n  }\n} catch (err) {\n  errors.push(`LinkedIn campaign lookup warning: ${String(err?.message || err).slice(0, 240)}`);\n}\n\n// Step B: Query daily campaign analytics for the date range\nconst sY = Number(cfg.start_date.slice(0, 4));\nconst sM = Number(cfg.start_date.slice(5, 7));\nconst sD = Number(cfg.start_date.slice(8, 10));\nconst eY = Number(cfg.end_date.slice(0, 4));\nconst eM = Number(cfg.end_date.slice(5, 7));\nconst eD = Number(cfg.end_date.slice(8, 10));\nconst dateRangeExpr = `(start:(year:${sY},month:${sM},day:${sD}),end:(year:${eY},month:${eM},day:${eD}))`;\nconst accountsExpr = `List(${encodeURIComponent(accountUrn)})`;\n\nconst analyticsUrl =\n  `https://api.linkedin.com/rest/adAnalytics?q=analytics` +\n  `&dateRange=${encodeURIComponent(dateRangeExpr)}` +\n  `&timeGranularity=DAILY&pivot=CAMPAIGN` +\n  `&accounts=${accountsExpr}` +\n  `&fields=dateRange,pivotValue,impressions,clicks,costInLocalCurrency,externalWebsiteConversions`;\n\ntry {\n  const analyticsResp = await requestWithRetry({ method: 'GET', url: analyticsUrl, headers }, cfg.retry_max_attempts, cfg.retry_base_delay_ms);\n  const elements = Array.isArray(analyticsResp?.elements) ? analyticsResp.elements : [];\n  const rows = elements.map((row) => {\n    const rawPivot = String(row?.pivotValue || row?.campaign || '').trim();\n    const resolvedName = campaignNamesByUrn.get(rawPivot) || rawPivot;\n    return {\n      campaign_urn: rawPivot,\n      campaign_name: resolvedName,\n      currency: String(row?.currency || cfg.report_currency).trim().toUpperCase(),\n      spend: Number(row?.costInLocalCurrency || 0) || 0,\n      impressions: Number(row?.impressions || 0) || 0,\n      clicks: Number(row?.clicks || 0) || 0,\n      platform_conversions: Number(row?.externalWebsiteConversions || 0) || 0,\n      date_range: row?.dateRange || null\n    };\n  });\n\n  return [{\n    json: {\n      source: 'linkedin',\n      ok: true,\n      skipped: false,\n      campaigns_resolved: campaignNamesByUrn.size,\n      rows,\n      errors\n    }\n  }];\n} catch (err) {\n  const msg = String(err?.message || err).slice(0, 300);\n  return [{\n    json: {\n      source: 'linkedin',\n      ok: false,\n      skipped: false,\n      campaigns_resolved: campaignNamesByUrn.size,\n      rows: [],\n      errors: [...errors, `LinkedIn analytics fetch failed: ${msg}`]\n    }\n  }];\n}\n"
+      },
+      "id": "node_fetch_linkedin",
+      "name": "Fetch LinkedIn Campaigns & Daily Spend",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -720,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $input.first().json;\nconst env = $env || {};\nconst httpRequest = this.helpers && typeof this.helpers.httpRequest === 'function' ? this.helpers.httpRequest.bind(this.helpers) : null;\nconst sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n\nfunction parseJsonSafe(raw) {\n  if (!raw) return [];\n  if (typeof raw === 'object') return raw;\n  try { return JSON.parse(String(raw)); } catch (_e) { return []; }\n}\n\nasync function postStreamWithRetry(url, headers, payload, maxAttempts, baseDelayMs) {\n  let lastErr;\n  for (let attempt = 1; attempt <= maxAttempts; attempt++) {\n    try {\n      if (httpRequest) {\n        return parseJsonSafe(await httpRequest({ method: 'POST', url, headers, body: payload, json: true }));\n      }\n      if (typeof fetch === 'function') {\n        const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload) });\n        if (!res.ok) {\n          const err = new Error(`HTTP ${res.status} from ${url}`);\n          err.statusCode = res.status;\n          throw err;\n        }\n        return parseJsonSafe(await res.text());\n      }\n      throw new Error('No HTTP client available in Code node execution context.');\n    } catch (err) {\n      lastErr = err;\n      const status = Number(err?.statusCode || err?.httpCode || err?.response?.status || err?.response?.statusCode || 0);\n      if ((status === 429 || status >= 500 || status === 0) && attempt < maxAttempts) {\n        await sleep(baseDelayMs * Math.pow(2, attempt - 1));\n        continue;\n      }\n      throw err;\n    }\n  }\n  throw lastErr || new Error('Google Ads request failed');\n}\n\nif (!cfg.google_ads_enabled) {\n  return [{ json: { source: 'google_ads', ok: true, skipped: true, rows: [], errors: [] } }];\n}\n\nconst headers = {\n  Authorization: `Bearer ${String(env.GOOGLE_ADS_ACCESS_TOKEN || '').trim()}`,\n  'developer-token': String(env.GOOGLE_ADS_DEVELOPER_TOKEN || '').trim(),\n  'Content-Type': 'application/json'\n};\nif (cfg.google_ads_login_customer_id) {\n  headers['login-customer-id'] = cfg.google_ads_login_customer_id;\n}\n\nconst gaql =\n  `SELECT segments.date, campaign.id, campaign.name, campaign.status, ` +\n  `metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions ` +\n  `FROM campaign ` +\n  `WHERE segments.date BETWEEN '${cfg.start_date}' AND '${cfg.end_date}' ` +\n  `AND campaign.status != 'REMOVED' ` +\n  `ORDER BY segments.date`;\n\nconst url = `https://googleads.googleapis.com/${cfg.google_ads_api_version}/customers/${cfg.google_ads_customer_id}/googleAds:searchStream`;\n\ntry {\n  const streamResp = await postStreamWithRetry(url, headers, { query: gaql }, cfg.retry_max_attempts, cfg.retry_base_delay_ms);\n  const batches = Array.isArray(streamResp) ? streamResp : (streamResp && Array.isArray(streamResp.results) ? [streamResp] : []);\n  const rows = [];\n  for (const batch of batches) {\n    const results = Array.isArray(batch?.results) ? batch.results : [];\n    for (const r of results) {\n      const camp = r?.campaign || {};\n      const metrics = r?.metrics || {};\n      const costMicros = Number(metrics?.costMicros ?? metrics?.cost_micros ?? 0) || 0;\n      rows.push({\n        campaign_id: String(camp?.id || ''),\n        campaign_name: String(camp?.name || camp?.id || ''),\n        currency: cfg.report_currency,\n        spend: costMicros / 1000000,\n        impressions: Number(metrics?.impressions || 0) || 0,\n        clicks: Number(metrics?.clicks || 0) || 0,\n        platform_conversions: Number(metrics?.conversions || 0) || 0,\n        date: String(r?.segments?.date || '')\n      });\n    }\n  }\n\n  return [{\n    json: {\n      source: 'google_ads',\n      ok: true,\n      skipped: false,\n      rows,\n      errors: []\n    }\n  }];\n} catch (err) {\n  const msg = String(err?.message || err).slice(0, 300);\n  return [{\n    json: {\n      source: 'google_ads',\n      ok: false,\n      skipped: false,\n      rows: [],\n      errors: [`Google Ads searchStream failed: ${msg}`]\n    }\n  }];\n}\n"
+      },
+      "id": "node_fetch_google_ads",
+      "name": "Fetch Google Ads Daily Spend",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -720,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $input.first().json;\nconst env = $env || {};\nconst httpRequest = this.helpers && typeof this.helpers.httpRequest === 'function' ? this.helpers.httpRequest.bind(this.helpers) : null;\nconst sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n\nfunction parseJsonSafe(raw) {\n  if (!raw) return {};\n  if (typeof raw === 'object') return raw;\n  try { return JSON.parse(String(raw)); } catch (_e) { return {}; }\n}\n\nasync function postHubSpotWithRetry(url, headers, payload, maxAttempts, baseDelayMs) {\n  let lastErr;\n  for (let attempt = 1; attempt <= maxAttempts; attempt++) {\n    try {\n      if (httpRequest) {\n        return parseJsonSafe(await httpRequest({ method: 'POST', url, headers, body: payload, json: true }));\n      }\n      if (typeof fetch === 'function') {\n        const res = await fetch(url, {\n          method: 'POST',\n          headers,\n          body: JSON.stringify(payload)\n        });\n        if (!res.ok) {\n          const err = new Error(`HTTP ${res.status} from ${url}`);\n          err.statusCode = res.status;\n          throw err;\n        }\n        return parseJsonSafe(await res.text());\n      }\n      throw new Error('No HTTP client available in Code node execution context.');\n    } catch (err) {\n      lastErr = err;\n      const status = Number(err?.statusCode || err?.httpCode || err?.response?.status || err?.response?.statusCode || 0);\n      if ((status === 429 || status >= 500 || status === 0) && attempt < maxAttempts) {\n        await sleep(baseDelayMs * Math.pow(2, attempt - 1));\n        continue;\n      }\n      throw err;\n    }\n  }\n  throw lastErr || new Error('HubSpot request failed');\n}\n\nconst headers = {\n  Authorization: `Bearer ${String(env.HUBSPOT_ACCESS_TOKEN || '').trim()}`,\n  'Content-Type': 'application/json',\n  Accept: 'application/json'\n};\n\nconst propsSet = new Set([\n  'dealname', 'dealstage', 'hs_is_closed_won', 'amount', 'hs_closed_amount',\n  'closedate', 'hs_object_id', 'hs_currency_code', cfg.deal_utm_campaign_prop, cfg.deal_utm_source_prop\n]);\nif (cfg.deal_arr_prop) propsSet.add(cfg.deal_arr_prop);\n\nconst deals = [];\nlet after = null;\nlet pagesFetched = 0;\nlet truncatedByPageCap = false;\n\ntry {\n  while (pagesFetched < cfg.hubspot_max_pages) {\n    const searchBody = {\n      filterGroups: [\n        {\n          filters: [\n            { propertyName: 'hs_is_closed_won', operator: 'EQ', value: 'true' },\n            { propertyName: 'closedate', operator: 'GTE', value: String(cfg.window_start_ms) },\n            { propertyName: 'closedate', operator: 'LTE', value: String(cfg.window_end_ms) }\n          ]\n        }\n      ],\n      properties: Array.from(propsSet),\n      limit: cfg.hubspot_page_limit,\n      sorts: [{ propertyName: 'closedate', direction: 'DESCENDING' }]\n    };\n    if (after) searchBody.after = after;\n\n    const resp = await postHubSpotWithRetry(\n      'https://api.hubapi.com/crm/v3/objects/deals/search',\n      headers,\n      searchBody,\n      cfg.retry_max_attempts,\n      cfg.retry_base_delay_ms\n    );\n    const batch = Array.isArray(resp?.results) ? resp.results : [];\n    deals.push(...batch);\n    pagesFetched += 1;\n    const nextAfter = resp?.paging?.next?.after || null;\n    if (!nextAfter) {\n      after = null;\n      break;\n    }\n    after = nextAfter;\n    await sleep(260);\n  }\n  if (after) truncatedByPageCap = true;\n\n  return [{\n    json: {\n      source: 'hubspot_deals',\n      ok: true,\n      skipped: false,\n      pages_fetched: pagesFetched,\n      truncated_by_page_cap: truncatedByPageCap,\n      deals,\n      errors: truncatedByPageCap ? [`HubSpot deal search reached HUBSPOT_MAX_PAGES (${cfg.hubspot_max_pages}); older deals in window may be truncated.`] : []\n    }\n  }];\n} catch (err) {\n  const msg = String(err?.message || err).slice(0, 300);\n  return [{\n    json: {\n      source: 'hubspot_deals',\n      ok: false,\n      skipped: false,\n      pages_fetched: pagesFetched,\n      truncated_by_page_cap: false,\n      deals: [],\n      errors: [`HubSpot closed-won deals fetch failed: ${msg}`]\n    }\n  }];\n}\n"
+      },
+      "id": "node_fetch_hubspot_deals",
+      "name": "Fetch HubSpot Closed-Won Deals (Paginated)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -720,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 2. Parallel Source Extraction & Pagination\nFetches LinkedIn campaign names + daily analytics, Google Ads daily campaign metrics via GAQL `searchStream`, and paginated HubSpot Closed-Won deals (`hs_is_closed_won=true`) with exponential backoff retries.",
+        "height": 210,
+        "width": 360,
+        "color": 5
+      },
+      "id": "sticky_stage_2_extract",
+      "name": "Sticky: Stage 2 - Source Extraction",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -780,
+        -150
+      ]
+    },
+    {
+      "parameters": {
+        "numberInputs": 3
+      },
+      "id": "node_merge_sources",
+      "name": "Merge All Source Payloads",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        -420,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const mergedItems = $input.all().map((i) => i.json || {});\nconst cfg = $('Load & Validate Reconciliation Config').first().json;\n\nconst bySource = new Map();\nfor (const item of mergedItems) {\n  if (item && item.source) bySource.set(item.source, item);\n}\n\nconst li = bySource.get('linkedin') || { source: 'linkedin', ok: false, skipped: false, rows: [], errors: ['Missing LinkedIn branch payload'] };\nconst ga = bySource.get('google_ads') || { source: 'google_ads', ok: false, skipped: false, rows: [], errors: ['Missing Google Ads branch payload'] };\nconst hs = bySource.get('hubspot_deals') || { source: 'hubspot_deals', ok: false, skipped: false, deals: [], errors: ['Missing HubSpot deals branch payload'] };\n\nconst sourceHealth = {\n  linkedin_ok: Boolean(li.ok),\n  google_ads_ok: Boolean(ga.ok),\n  hubspot_ok: Boolean(hs.ok),\n  partial_failure: !(Boolean(li.ok) && Boolean(ga.ok) && Boolean(hs.ok)),\n  hubspot_pages_fetched: Number(hs.pages_fetched || 0),\n  hubspot_truncated: Boolean(hs.truncated_by_page_cap)\n};\n\nconst globalErrors = [...(li.errors || []), ...(ga.errors || []), ...(hs.errors || [])];\n\nconst normSlug = (v) => String(v || '')\n  .trim()\n  .toLowerCase()\n  .replace(/[^a-z0-9]+/g, '-')\n  .replace(/^-|-$/g, '');\n\nconst toNum = (v) => {\n  const n = Number(v);\n  return Number.isFinite(n) ? n : 0;\n};\n\nconst campaignMap = new Map();\nfunction ensureCampaign(platform, rawName, rawCurrency) {\n  const cleanName = String(rawName || '').trim() || 'unnamed_campaign';\n  const slug = normSlug(cleanName) || 'unnamed-campaign';\n  const curr = String(rawCurrency || cfg.report_currency).trim().toUpperCase() || cfg.report_currency;\n  const mapKey = `${platform}::${slug}`;\n  if (!campaignMap.has(mapKey)) {\n    campaignMap.set(mapKey, {\n      platform,\n      campaign_name: cleanName,\n      campaign_slug: slug,\n      currency: curr,\n      spend: 0,\n      impressions: 0,\n      clicks: 0,\n      platform_conversions: 0,\n      closed_won_customers: 0,\n      closed_won_arr: 0,\n      warnings: []\n    });\n  }\n  const entry = campaignMap.get(mapKey);\n  if (entry.currency !== curr) {\n    entry.warnings.push(`MIXED_CURRENCY:${entry.currency}_vs_${curr}`);\n  }\n  return entry;\n}\n\nfor (const r of (Array.isArray(li.rows) ? li.rows : [])) {\n  const c = ensureCampaign('linkedin', r.campaign_name || r.campaign_urn, r.currency);\n  c.spend += Math.max(0, toNum(r.spend));\n  c.impressions += Math.max(0, toNum(r.impressions));\n  c.clicks += Math.max(0, toNum(r.clicks));\n  c.platform_conversions += Math.max(0, toNum(r.platform_conversions));\n}\n\nfor (const r of (Array.isArray(ga.rows) ? ga.rows : [])) {\n  const c = ensureCampaign('google_ads', r.campaign_name || r.campaign_id, r.currency);\n  c.spend += Math.max(0, toNum(r.spend));\n  c.impressions += Math.max(0, toNum(r.impressions));\n  c.clicks += Math.max(0, toNum(r.clicks));\n  c.platform_conversions += Math.max(0, toNum(r.platform_conversions));\n}\n\nconst deals = Array.isArray(hs.deals) ? hs.deals : [];\nlet matchedDealsCount = 0;\nlet unmatchedDealsCount = 0;\nlet missingUtmDealsCount = 0;\nlet totalClosedWonArrAllDeals = 0;\n\nfunction inferPlatformFromUtmSource(rawSource) {\n  const s = String(rawSource || '').trim().toLowerCase();\n  if (!s) return null;\n  if (s.includes('linkedin') || s === 'li') return 'linkedin';\n  if (s.includes('google') || s.includes('adwords') || s === 'gads') return 'google_ads';\n  return null;\n}\n\nfor (const deal of deals) {\n  const props = deal?.properties || {};\n  const dealId = String(deal?.id || props.hs_object_id || 'unknown');\n  const rawCampaign = props[cfg.deal_utm_campaign_prop];\n  const campaignSlug = normSlug(rawCampaign);\n\n  const rawArr = props[cfg.deal_arr_prop] !== undefined && props[cfg.deal_arr_prop] !== ''\n    ? props[cfg.deal_arr_prop]\n    : (props.hs_closed_amount || props.amount || 0);\n  const arrVal = Number(rawArr);\n  if (!Number.isFinite(arrVal) || arrVal < 0) {\n    globalErrors.push(`Deal ${dealId} has invalid or negative ARR value (${String(rawArr)}); excluded from ARR sum.`);\n    continue;\n  }\n  totalClosedWonArrAllDeals += arrVal;\n\n  const dealCurrency = String(props.hs_currency_code || cfg.report_currency).trim().toUpperCase();\n  if (!campaignSlug) {\n    missingUtmDealsCount += 1;\n    unmatchedDealsCount += 1;\n    continue;\n  }\n\n  const explicitPlatform = inferPlatformFromUtmSource(props[cfg.deal_utm_source_prop]);\n  const candidates = [...campaignMap.values()].filter((c) => c.campaign_slug === campaignSlug);\n  const filteredCandidates = explicitPlatform\n    ? candidates.filter((c) => c.platform === explicitPlatform)\n    : candidates;\n\n  if (filteredCandidates.length === 1) {\n    const target = filteredCandidates[0];\n    target.closed_won_customers += 1;\n    target.closed_won_arr += arrVal;\n    if (dealCurrency !== target.currency) {\n      target.warnings.push(`DEAL_CURRENCY_MISMATCH:${dealCurrency}_vs_${target.currency}`);\n    }\n    matchedDealsCount += 1;\n  } else if (filteredCandidates.length > 1) {\n    unmatchedDealsCount += 1;\n    globalErrors.push(`Ambiguous UTM campaign '${campaignSlug}' matched ${filteredCandidates.length} campaigns on deal ${dealId}; set utm_source to disambiguate.`);\n  } else {\n    unmatchedDealsCount += 1;\n    globalErrors.push(`Unmatched UTM campaign '${campaignSlug}' on deal ${dealId}.`);\n  }\n}\n\nconst campaignRows = [...campaignMap.values()].map((c) => {\n  const spend = Number(c.spend.toFixed(2));\n  const arr = Number(c.closed_won_arr.toFixed(2));\n  const customers = c.closed_won_customers;\n  const conversions = c.platform_conversions;\n  const cpl = conversions > 0 ? Number((spend / conversions).toFixed(2)) : null;\n  const cac = customers > 0 ? Number((spend / customers).toFixed(2)) : null;\n  const monthlyGrossProfit = arr * cfg.gross_margin_ratio / 12;\n  const paybackMonths = monthlyGrossProfit > 0 ? Number((spend / monthlyGrossProfit).toFixed(1)) : null;\n\n  const flags = [];\n  if (sourceHealth.partial_failure) {\n    flags.push('PARTIAL_SOURCE_DATA');\n  }\n  if (c.currency !== cfg.report_currency || c.warnings.some((w) => w.includes('CURRENCY'))) {\n    flags.push('CURRENCY_MISMATCH');\n  }\n  if (customers >= cfg.minimum_customers_for_flag && (paybackMonths === null || paybackMonths > cfg.target_payback_months)) {\n    flags.push('PAYBACK_THRESHOLD_EXCEEDED');\n  }\n  if (c.warnings.length > 0) {\n    flags.push('DATA_QUALITY_WARNING');\n  }\n\n  return {\n    platform: c.platform,\n    campaign_name: c.campaign_name,\n    campaign_slug: c.campaign_slug,\n    currency: c.currency,\n    spend,\n    impressions: c.impressions,\n    clicks: c.clicks,\n    platform_conversions: conversions,\n    cpl,\n    closed_won_customers: customers,\n    closed_won_arr: arr,\n    cac,\n    estimated_monthly_gross_profit: Number(monthlyGrossProfit.toFixed(2)),\n    estimated_payback_months: paybackMonths,\n    target_payback_months: cfg.target_payback_months,\n    exceeds_payback_threshold: flags.includes('PAYBACK_THRESHOLD_EXCEEDED'),\n    flags,\n    warnings: c.warnings\n  };\n});\n\nconst totalSpend = Number(campaignRows.reduce((acc, r) => acc + r.spend, 0).toFixed(2));\nconst totalMatchedArr = Number(campaignRows.reduce((acc, r) => acc + r.closed_won_arr, 0).toFixed(2));\nconst totalMatchedCustomers = campaignRows.reduce((acc, r) => acc + r.closed_won_customers, 0);\nconst exceptions = campaignRows.filter((r) => r.flags.length > 0);\nconst paybackBreaches = campaignRows.filter((r) => r.exceeds_payback_threshold);\n\nconst shouldNotifySlack =\n  cfg.should_post_slack &&\n  (!cfg.alert_only_exceptions || exceptions.length > 0 || globalErrors.length > 0);\n\nreturn [\n  {\n    json: {\n      run_id: cfg.run_id,\n      generated_at: cfg.generated_at,\n      sandbox_mode: cfg.sandbox_mode,\n      mode: cfg.mode_label,\n      status: sourceHealth.partial_failure ? 'COMPLETED_WITH_PARTIAL_DATA' : 'COMPLETED',\n      window: {\n        start_date: cfg.start_date,\n        end_date: cfg.end_date,\n        lookback_days: cfg.lookback_days\n      },\n      assumptions: {\n        target_payback_months: cfg.target_payback_months,\n        gross_margin_pct: Number((cfg.gross_margin_ratio * 100).toFixed(2)),\n        report_currency: cfg.report_currency,\n        utm_campaign_property: cfg.deal_utm_campaign_prop,\n        utm_source_property: cfg.deal_utm_source_prop,\n        arr_property: cfg.deal_arr_prop\n      },\n      source_health: sourceHealth,\n      totals: {\n        campaigns_count: campaignRows.length,\n        total_spend: totalSpend,\n        total_closed_won_deals_in_window: deals.length,\n        matched_deals: matchedDealsCount,\n        unmatched_deals: unmatchedDealsCount,\n        missing_utm_deals: missingUtmDealsCount,\n        matched_closed_won_customers: totalMatchedCustomers,\n        matched_closed_won_arr: totalMatchedArr,\n        total_closed_won_arr_in_window: Number(totalClosedWonArrAllDeals.toFixed(2)),\n        attributed_cac: totalMatchedCustomers > 0 ? Number((totalSpend / totalMatchedCustomers).toFixed(2)) : null,\n        payback_breaches_count: paybackBreaches.length,\n        exceptions_count: exceptions.length,\n        errors_count: globalErrors.length\n      },\n      campaigns: campaignRows,\n      payback_breaches: paybackBreaches,\n      exceptions,\n      errors: globalErrors,\n      should_notify_slack: shouldNotifySlack\n    }\n  }\n];\n"
+      },
+      "id": "node_reconcile_metrics",
+      "name": "Reconcile Spend, ARR & CAC Payback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -140,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3. Merge, Join & CAC Payback Engine\nSynchronizes all three upstream branches via a `Merge` node before joining spend and Closed-Won ARR by normalized campaign UTM (disambiguating by `utm_source` when needed), checking currency alignment, and flagging payback threshold breaches.",
+        "height": 210,
+        "width": 380,
+        "color": 6
+      },
+      "id": "sticky_stage_3_reconcile",
+      "name": "Sticky: Stage 3 - Join & Payback Engine",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -360,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond_should_notify_slack",
+              "leftValue": "={{ $json.should_notify_slack }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node_if_should_slack",
+      "name": "Should Post Slack Digest?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        140,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const report = $input.first().json;\nconst env = $env || {};\nconst httpRequest = this.helpers && typeof this.helpers.httpRequest === 'function' ? this.helpers.httpRequest.bind(this.helpers) : null;\nconst webhookUrl = String(env.SLACK_WEBHOOK_URL || '').trim();\n\nconst lines = [\n  `*Paid Ad CPL / CAC Payback Reconciliation* (${report.window.start_date} to ${report.window.end_date})`,\n  `Status: *${report.status}* | Mode: *${report.mode}*`,\n  `Spend: *${report.totals.total_spend} ${report.assumptions.report_currency}* | Matched Deals: *${report.totals.matched_deals}/${report.totals.total_closed_won_deals_in_window}* | Matched ARR: *${report.totals.matched_closed_won_arr} ${report.assumptions.report_currency}*`,\n  `Payback Breaches (>${report.assumptions.target_payback_months}m): *${report.totals.payback_breaches_count}* | Exceptions: *${report.totals.exceptions_count}* | Warnings/Errors: *${report.totals.errors_count}*`\n];\n\nif (Array.isArray(report.payback_breaches) && report.payback_breaches.length > 0) {\n  lines.push('*Payback Threshold Breaches:*');\n  for (const b of report.payback_breaches.slice(0, 10)) {\n    lines.push(`• [${b.platform}] ${b.campaign_name}: CAC=${b.cac ?? 'n/a'} | Payback=${b.estimated_payback_months ?? 'n/a'}m | ARR=${b.closed_won_arr}`);\n  }\n}\n\nconst text = lines.join('\\n').slice(0, 2900);\n\nif (httpRequest) {\n  await httpRequest({\n    method: 'POST',\n    url: webhookUrl,\n    headers: { 'Content-Type': 'application/json' },\n    body: { text },\n    json: true\n  });\n} else if (typeof fetch === 'function') {\n  const res = await fetch(webhookUrl, {\n    method: 'POST',\n    headers: { 'Content-Type': 'application/json' },\n    body: JSON.stringify({ text })\n  });\n  if (!res.ok) throw new Error(`Slack webhook returned HTTP ${res.status}`);\n}\n\nreturn [{ json: { ...report, slack_posted: true } }];\n"
+      },
+      "id": "node_post_slack",
+      "name": "Post Slack Exception Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const report = $input.first().json;\nreturn [{ json: { ...report, slack_posted: false } }];\n"
+      },
+      "id": "node_skip_slack",
+      "name": "Skip Slack Digest (Sandbox or Quiet)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        400
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "node_finalize_output",
+      "name": "Finalize Reconciliation Output",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        700,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 4. Sandbox-Gated Slack Reporting\nEnforces `SANDBOX_MODE=false`, `SLACK_ENABLED=true`, and `ALERT_ONLY_EXCEPTIONS` before posting a concise exception digest to Slack, ensuring safe dry-runs without noisy alerts.",
+        "height": 210,
+        "width": 360,
+        "color": 4
+      },
+      "id": "sticky_stage_4_reporting",
+      "name": "Sticky: Stage 4 - Sandbox-Gated Slack",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        360,
+        -60
+      ]
+    }
+  ],
+  "connections": {
+    "Daily Reconciliation Schedule": {
+      "main": [
+        [
+          {
+            "node": "Load & Validate Reconciliation Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load & Validate Reconciliation Config": {
+      "main": [
+        [
+          {
+            "node": "Fetch LinkedIn Campaigns & Daily Spend",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Google Ads Daily Spend",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch HubSpot Closed-Won Deals (Paginated)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch LinkedIn Campaigns & Daily Spend": {
+      "main": [
+        [
+          {
+            "node": "Merge All Source Payloads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Google Ads Daily Spend": {
+      "main": [
+        [
+          {
+            "node": "Merge All Source Payloads",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fetch HubSpot Closed-Won Deals (Paginated)": {
+      "main": [
+        [
+          {
+            "node": "Merge All Source Payloads",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Merge All Source Payloads": {
+      "main": [
+        [
+          {
+            "node": "Reconcile Spend, ARR & CAC Payback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reconcile Spend, ARR & CAC Payback": {
+      "main": [
+        [
+          {
+            "node": "Should Post Slack Digest?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Post Slack Digest?": {
+      "main": [
+        [
+          {
+            "node": "Post Slack Exception Digest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip Slack Digest (Sandbox or Quiet)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Slack Exception Digest": {
+      "main": [
+        [
+          {
+            "node": "Finalize Reconciliation Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip Slack Digest (Sandbox or Quiet)": {
+      "main": [
+        [
+          {
+            "node": "Finalize Reconciliation Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "timezone": "UTC"
+  },
+  "pinData": {},
+  "tags": []
+}
