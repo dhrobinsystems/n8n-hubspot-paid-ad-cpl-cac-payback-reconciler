@@ -51,6 +51,8 @@ Paid media platforms optimize toward conversion events they observe inside their
 
 ## Architecture & Node Breakdown
 
+![Workflow Overview](assets/workflow-overview.png)
+
 ### ASCII Flow Diagram
 
 ```text
